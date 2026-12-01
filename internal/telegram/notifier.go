@@ -52,7 +52,7 @@ func (n *Notifier) NotifyNewTicket(ctx context.Context, t *ticket.Ticket, summar
 
 	text := fmt.Sprintf(
 		"🎫 <b>TIKET BANTUAN BARU</b>\n"+
-			"<b>System:</b> %s\n"+
+			"<b>Nama_RS:</b> %s\n"+
 			"<b>Kode:</b> <code>%s</code>\n"+
 			"<b>User:</b> %s\n"+
 			"<b>Modul:</b> %s\n\n"+

@@ -168,7 +168,7 @@ Apply migrations using the provided script:
 go run ./cmd/server
 
 # Register a new tenant via CLI
-go run ./cmd/tenantctl add --key tenant_acme_prod --app "Acme ERP" --name "Acme Corporation"
+go run ./cmd/tenantctl add --key tenant_NamaRS_prod --app "KLikmedic" --name "NamaRS ( Cth : RS Hamzah)"
 ```
 
 ---
