@@ -201,7 +201,7 @@ func (h *WebhookHandler) handleCallbackQuery(ctx context.Context, cb *CallbackQu
 	// Kirim sapaan ke topik baru
 	greeting := fmt.Sprintf(
 		"👋 <b>Topik Tiket Dimulai</b>\n"+
-			"<b>System:</b> %s\n"+
+			"<b>Nama RS:</b> %s\n"+
 			"<b>Programmer:</b> %s\n"+
 			"<b>Pengguna:</b> %s\n"+
 			"<b>Modul:</b> %s\n\n"+
