@@ -26,7 +26,6 @@ WORKDIR /app
 COPY --from=builder /bin/server /app/server
 COPY --from=builder /bin/tenantctl /app/tenantctl
 COPY --from=builder /src/migrations /app/migrations
-COPY --from=builder /src/web /app/web
 
 USER appuser
 
