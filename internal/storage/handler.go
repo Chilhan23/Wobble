@@ -3,11 +3,13 @@ package storage
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,15 +25,25 @@ type AttachmentProvider interface {
 	GetAttachmentInfo(ctx context.Context, messageID int64) (*AttachmentInfo, error)
 }
 
+type TelegramFileStreamer interface {
+	StreamFile(ctx context.Context, fileID string, w io.Writer) error
+}
+
 type Handler struct {
 	storageService Service
 	provider       AttachmentProvider
+	tgStreamer     TelegramFileStreamer
 }
 
-func NewHandler(storageService Service, provider AttachmentProvider) *Handler {
+func NewHandler(storageService Service, provider AttachmentProvider, tgStreamer ...TelegramFileStreamer) *Handler {
+	var streamer TelegramFileStreamer
+	if len(tgStreamer) > 0 {
+		streamer = tgStreamer[0]
+	}
 	return &Handler{
 		storageService: storageService,
 		provider:       provider,
+		tgStreamer:     streamer,
 	}
 }
 
@@ -87,6 +99,25 @@ func (h *Handler) ServeFile(c *gin.Context) {
 			"status":  false,
 			"message": "no attachment for this message",
 		})
+		return
+	}
+
+	if strings.HasPrefix(info.Path, "tg:") {
+		if h.tgStreamer == nil {
+			c.JSON(http.StatusNotImplemented, gin.H{
+				"status":  false,
+				"message": "telegram file proxy is not configured",
+			})
+			return
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		if info.MIME != "" {
+			c.Header("Content-Type", info.MIME)
+		}
+		c.Header("Content-Disposition", "inline")
+		if err := h.tgStreamer.StreamFile(c.Request.Context(), strings.TrimPrefix(info.Path, "tg:"), c.Writer); err != nil {
+			slog.Error("failed to stream telegram file", "err", err, "message_id", messageID)
+		}
 		return
 	}
 

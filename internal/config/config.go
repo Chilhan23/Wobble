@@ -29,6 +29,7 @@ type Config struct {
 	// Telegram
 	TelegramBotToken      string
 	TelegramChatID        int64 // id supergroup, biasanya negatif (-100...)
+	TelegramStorageChatID int64 // opsional: id channel/grup arsip media (0 = pakai TelegramChatID)
 	TelegramWebhookSecret string
 
 	// AI (opsional: kalau AIAPIKey kosong, AI dinonaktifkan)
@@ -74,6 +75,7 @@ func Load() (*Config, error) {
 
 		TelegramBotToken:      l.required("TELEGRAM_BOT_TOKEN"),
 		TelegramChatID:        l.requiredInt64("TELEGRAM_CHAT_ID"),
+		TelegramStorageChatID: l.int64("TELEGRAM_STORAGE_CHAT_ID", 0),
 		TelegramWebhookSecret: l.required("TELEGRAM_WEBHOOK_SECRET"),
 
 		AIEndpoint:     l.str("AI_ENDPOINT", "https://openrouter.ai/api/v1/chat/completions"),

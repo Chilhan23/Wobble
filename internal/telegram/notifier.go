@@ -85,29 +85,41 @@ func (n *Notifier) SendToTopic(ctx context.Context, threadID int64, m *chat.Mess
 	}
 
 	if m.AttachmentPath != nil && *m.AttachmentPath != "" {
-		absPath := filepath.Join(n.uploadDir, *m.AttachmentPath)
-		if f, err := os.Open(absPath); err == nil {
-			defer f.Close()
-			fileName := filepath.Base(absPath)
-			caption := fmt.Sprintf("👤 <b>%s</b>", html.EscapeString(sender))
-			if m.Message != "" {
-				caption = fmt.Sprintf("👤 <b>%s:</b>\n%s", html.EscapeString(sender), html.EscapeString(m.Message))
-			}
+		caption := fmt.Sprintf("👤 <b>%s</b>", html.EscapeString(sender))
+		if m.Message != "" {
+			caption = fmt.Sprintf("👤 <b>%s:</b>\n%s", html.EscapeString(sender), html.EscapeString(m.Message))
+		}
 
-			if m.AttachmentType != nil && *m.AttachmentType == chat.AttachmentTypeImage {
-				msgID, sendErr := n.client.SendPhoto(ctx, n.chatID, &threadID, f, fileName, caption)
-				if sendErr == nil {
-					return msgID, nil
-				}
-			} else if m.AttachmentType != nil && *m.AttachmentType == chat.AttachmentTypeVideo {
-				msgID, sendErr := n.client.SendVideo(ctx, n.chatID, &threadID, f, fileName, caption)
-				if sendErr == nil {
-					return msgID, nil
-				}
-			} else {
-				msgID, sendErr := n.client.SendDocument(ctx, n.chatID, &threadID, f, fileName, caption)
-				if sendErr == nil {
-					return msgID, nil
+		if strings.HasPrefix(*m.AttachmentPath, "tg:") {
+			mediaType := string(chat.AttachmentTypeDocument)
+			if m.AttachmentType != nil {
+				mediaType = string(*m.AttachmentType)
+			}
+			msgID, sendErr := n.client.SendMediaByID(ctx, n.chatID, &threadID, mediaType, strings.TrimPrefix(*m.AttachmentPath, "tg:"), caption)
+			if sendErr == nil {
+				return msgID, nil
+			}
+		} else {
+			absPath := filepath.Join(n.uploadDir, *m.AttachmentPath)
+			if f, err := os.Open(absPath); err == nil {
+				defer f.Close()
+				fileName := filepath.Base(absPath)
+
+				if m.AttachmentType != nil && *m.AttachmentType == chat.AttachmentTypeImage {
+					msgID, sendErr := n.client.SendPhoto(ctx, n.chatID, &threadID, f, fileName, caption)
+					if sendErr == nil {
+						return msgID, nil
+					}
+				} else if m.AttachmentType != nil && *m.AttachmentType == chat.AttachmentTypeVideo {
+					msgID, sendErr := n.client.SendVideo(ctx, n.chatID, &threadID, f, fileName, caption)
+					if sendErr == nil {
+						return msgID, nil
+					}
+				} else {
+					msgID, sendErr := n.client.SendDocument(ctx, n.chatID, &threadID, f, fileName, caption)
+					if sendErr == nil {
+						return msgID, nil
+					}
 				}
 			}
 		}

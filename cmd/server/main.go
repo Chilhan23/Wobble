@@ -99,10 +99,15 @@ func main() {
 	workerMgr.Start(workerCtx)
 
 	// 7. Handlers
+	storageChatID := cfg.TelegramStorageChatID
+	if storageChatID == 0 {
+		storageChatID = cfg.TelegramChatID
+	}
 	ticketHandler := ticket.NewHandler(ticketSvc)
 	chatHandler := chat.NewHandler(chatSvc, ticketRepo, storageSvc, cfg.MaxUploadImageMB*1024*1024, cfg.MaxUploadVideoMB*1024*1024)
+	chatHandler.SetTelegramStorage(tgClient, storageChatID)
 	tgWebhookHandler := telegram.NewWebhookHandler(tgClient, dedupStore, ticketRepo, chatRepo, tenantRepo, hub, cfg.TelegramChatID, storageSvc, urlSigner)
-	storageHandler := storage.NewHandler(storageSvc, chatRepo)
+	storageHandler := storage.NewHandler(storageSvc, chatRepo, tgClient)
 
 	// 8. Middlewares
 	requireAPIKey := auth.RequireAPIKey(tenantRepo)

@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"html"
@@ -299,31 +298,31 @@ func (h *WebhookHandler) handleMessage(ctx context.Context, msg *Message) {
 	var attSize *int64
 	var attType *chat.AttachmentType
 
-	if h.storage != nil {
-		var fileID string
-		if len(msg.Photo) > 0 {
-			fileID = msg.Photo[len(msg.Photo)-1].FileID
-		} else if msg.Video != nil {
-			fileID = msg.Video.FileID
-		} else if msg.Document != nil {
-			fileID = msg.Document.FileID
-		}
+	var fileID, mime string
+	var size int64
+	if len(msg.Photo) > 0 {
+		p := msg.Photo[len(msg.Photo)-1]
+		fileID, mime, size = p.FileID, "image/jpeg", p.FileSize
+		t := chat.AttachmentTypeImage
+		attType = &t
+	} else if msg.Video != nil {
+		fileID, mime, size = msg.Video.FileID, msg.Video.MimeType, msg.Video.FileSize
+		t := chat.AttachmentTypeVideo
+		attType = &t
+	} else if msg.Document != nil {
+		fileID, mime, size = msg.Document.FileID, msg.Document.MimeType, msg.Document.FileSize
+		t := chat.AttachmentTypeDocument
+		attType = &t
+	}
 
-		if fileID != "" {
-			tgFile, fErr := h.client.GetFile(ctx, fileID)
-			if fErr == nil && tgFile != nil && tgFile.FilePath != "" {
-				fileBytes, dErr := h.client.DownloadFile(ctx, tgFile.FilePath)
-				if dErr == nil && len(fileBytes) > 0 {
-					saved, sErr := h.storage.Save(tck.PublicID, bytes.NewReader(fileBytes), 10*1024*1024, 30*1024*1024)
-					if sErr == nil && saved != nil {
-						attPath = &saved.RelativePath
-						attMIME = &saved.MIMEType
-						attSize = &saved.Size
-						t := chat.AttachmentType(saved.Type)
-						attType = &t
-					}
-				}
-			}
+	if fileID != "" {
+		p := "tg:" + fileID
+		attPath = &p
+		if mime != "" {
+			attMIME = &mime
+		}
+		if size > 0 {
+			attSize = &size
 		}
 	}
 

@@ -1,7 +1,10 @@
 package chat
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,15 +20,27 @@ import (
 
 type StorageSaver interface {
 	Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoBytes int64) (*storage.SavedFile, error)
+	ValidateAndRead(r io.Reader, maxImageBytes, maxVideoBytes int64) ([]byte, *storage.SavedFile, error)
 	Delete(relativePath string) error
+}
+
+type TelegramMediaUploader interface {
+	UploadMedia(ctx context.Context, chatID int64, threadID *int64, mediaType string, fileReader io.Reader, fileName string, caption string) (int64, string, error)
 }
 
 type Handler struct {
 	service       Service
 	ticketRepo    ticket.Repository
 	storage       StorageSaver
+	tgUploader    TelegramMediaUploader
+	storageChatID int64
 	maxImageBytes int64
 	maxVideoBytes int64
+}
+
+func (h *Handler) SetTelegramStorage(uploader TelegramMediaUploader, chatID int64) {
+	h.tgUploader = uploader
+	h.storageChatID = chatID
 }
 
 func NewHandler(service Service, ticketRepo ticket.Repository, storage StorageSaver, maxImageBytes int64, maxVideoBytes int64) *Handler {
@@ -270,7 +285,31 @@ func (h *Handler) UploadAttachment(c *gin.Context) {
 	}
 	defer fileReader.Close()
 
-	saved, err := h.storage.Save(tck.PublicID, fileReader, h.maxImageBytes, h.maxVideoBytes)
+	caption := c.PostForm("message")
+	if caption == "" {
+		caption = c.PostForm("caption")
+	}
+
+	var saved *storage.SavedFile
+	if h.tgUploader != nil && h.storageChatID != 0 {
+		var data []byte
+		data, saved, err = h.storage.ValidateAndRead(fileReader, h.maxImageBytes, h.maxVideoBytes)
+		if err == nil {
+			tgCaption := fmt.Sprintf("📎 [%s] %s", tck.TicketCode, caption)
+			_, fileID, upErr := h.tgUploader.UploadMedia(c.Request.Context(), h.storageChatID, nil, string(saved.Type), bytes.NewReader(data), saved.Filename, tgCaption)
+			if upErr != nil {
+				slog.Error("failed to upload attachment to telegram", "err", upErr)
+				c.JSON(http.StatusBadGateway, gin.H{
+					"status":  false,
+					"message": "failed to upload attachment to telegram",
+				})
+				return
+			}
+			saved.RelativePath = "tg:" + fileID
+		}
+	} else {
+		saved, err = h.storage.Save(tck.PublicID, fileReader, h.maxImageBytes, h.maxVideoBytes)
+	}
 	if err != nil {
 		if errors.Is(err, storage.ErrFileTooLarge) {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
@@ -292,11 +331,6 @@ func (h *Handler) UploadAttachment(c *gin.Context) {
 			"message": "failed to process uploaded file",
 		})
 		return
-	}
-
-	caption := c.PostForm("message")
-	if caption == "" {
-		caption = c.PostForm("caption")
 	}
 
 	var clientMsgID *uuid.UUID

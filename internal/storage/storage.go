@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -42,6 +43,7 @@ type SavedFile struct {
 
 type Service interface {
 	Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoBytes int64) (*SavedFile, error)
+	ValidateAndRead(r io.Reader, maxImageBytes, maxVideoBytes int64) ([]byte, *SavedFile, error)
 	Delete(relativePath string) error
 	GenerateSignedURL(baseURL string, messageID int64, ttl time.Duration) string
 	VerifySignature(messageID int64, expStr, sig string) bool
@@ -94,7 +96,7 @@ var mimeMapping = map[string]struct {
 	"video/webm": {ext: ".webm", attachmentType: AttachmentTypeVideo},
 }
 
-func (s *service) Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoBytes int64) (*SavedFile, error) {
+func detectAndLimit(r io.Reader, maxImageBytes, maxVideoBytes int64) ([]byte, string, string, AttachmentType, int64, error) {
 	if maxImageBytes <= 0 {
 		maxImageBytes = 5 * 1024 * 1024
 	}
@@ -102,42 +104,72 @@ func (s *service) Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoB
 		maxVideoBytes = 15 * 1024 * 1024
 	}
 
-	// 1. Baca 512 byte pertama untuk sniffing MIME asli
 	headerBuf := make([]byte, 512)
 	n, err := io.ReadFull(r, headerBuf)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("failed to read file header: %w", err)
+		return nil, "", "", "", 0, fmt.Errorf("failed to read file header: %w", err)
 	}
 	if n == 0 {
-		return nil, ErrEmptyFile
+		return nil, "", "", "", 0, ErrEmptyFile
 	}
 
 	detectedMIME := http.DetectContentType(headerBuf[:n])
-	// Tangani kasus MIME dengan parameter charset (contoh: text/plain; charset=utf-8)
 	baseMIME := strings.ToLower(strings.TrimSpace(strings.Split(detectedMIME, ";")[0]))
 
 	info, allowed := mimeMapping[baseMIME]
 	if !allowed {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidFileType, detectedMIME)
+		return nil, "", "", "", 0, fmt.Errorf("%w: %s", ErrInvalidFileType, detectedMIME)
 	}
 
-	var maxBytes int64
-	switch info.attachmentType {
-	case AttachmentTypeImage:
-		maxBytes = maxImageBytes
-	case AttachmentTypeVideo:
+	maxBytes := maxImageBytes
+	if info.attachmentType == AttachmentTypeVideo {
 		maxBytes = maxVideoBytes
-	default:
-		maxBytes = maxImageBytes
 	}
 
-	// 2. Siapkan folder penyimpanan per tiket: <uploadDir>/<publicID>/
+	return headerBuf[:n], baseMIME, info.ext, info.attachmentType, maxBytes, nil
+}
+
+func (s *service) ValidateAndRead(r io.Reader, maxImageBytes, maxVideoBytes int64) ([]byte, *SavedFile, error) {
+	header, baseMIME, ext, attType, maxBytes, err := detectAndLimit(r, maxImageBytes, maxVideoBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var buf bytes.Buffer
+	buf.Write(header)
+
+	remaining := maxBytes - int64(len(header))
+	if remaining < 0 {
+		return nil, nil, ErrFileTooLarge
+	}
+	if _, err := io.Copy(&buf, io.LimitReader(r, remaining+1)); err != nil {
+		return nil, nil, fmt.Errorf("failed to read file body: %w", err)
+	}
+	if int64(buf.Len()) > maxBytes {
+		return nil, nil, ErrFileTooLarge
+	}
+
+	return buf.Bytes(), &SavedFile{
+		Filename: uuid.New().String() + ext,
+		MIMEType: baseMIME,
+		Size:     int64(buf.Len()),
+		Type:     attType,
+	}, nil
+}
+
+func (s *service) Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoBytes int64) (*SavedFile, error) {
+	header, baseMIME, ext, attType, maxBytes, err := detectAndLimit(r, maxImageBytes, maxVideoBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	// Siapkan folder penyimpanan per tiket: <uploadDir>/<publicID>/
 	targetDir := filepath.Join(s.uploadDir, publicID.String())
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create upload directory: %w", err)
 	}
 
-	filename := uuid.New().String() + info.ext
+	filename := uuid.New().String() + ext
 	fullPath := filepath.Join(targetDir, filename)
 	relPath := filepath.Join(publicID.String(), filename)
 
@@ -148,7 +180,7 @@ func (s *service) Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoB
 	defer f.Close()
 
 	// Tulis 512 byte header yang sudah dibaca
-	written, err := f.Write(headerBuf[:n])
+	written, err := f.Write(header)
 	if err != nil {
 		_ = os.Remove(fullPath)
 		return nil, fmt.Errorf("failed to write header to file: %w", err)
@@ -179,7 +211,7 @@ func (s *service) Save(publicID uuid.UUID, r io.Reader, maxImageBytes, maxVideoB
 		Filename:     filename,
 		MIMEType:     baseMIME,
 		Size:         totalSize,
-		Type:         info.attachmentType,
+		Type:         attType,
 	}, nil
 }
 

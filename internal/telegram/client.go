@@ -20,8 +20,11 @@ type Client interface {
 	SendPhoto(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error)
 	SendVideo(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error)
 	SendDocument(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error)
+	UploadMedia(ctx context.Context, chatID int64, threadID *int64, mediaType string, fileReader io.Reader, fileName string, caption string) (msgID int64, fileID string, err error)
+	SendMediaByID(ctx context.Context, chatID int64, threadID *int64, mediaType string, fileID string, caption string) (int64, error)
 	GetFile(ctx context.Context, fileID string) (*File, error)
 	DownloadFile(ctx context.Context, filePath string) ([]byte, error)
+	StreamFile(ctx context.Context, fileID string, w io.Writer) error
 	EditMessageText(ctx context.Context, chatID int64, messageID int64, text string, replyMarkup *InlineKeyboardMarkup) error
 	CreateForumTopic(ctx context.Context, chatID int64, name string) (threadID int64, err error)
 	CloseForumTopic(ctx context.Context, chatID int64, threadID int64) error
@@ -144,44 +147,75 @@ func (c *client) SendMessage(ctx context.Context, chatID int64, threadID *int64,
 	return res.Result.MessageID, nil
 }
 
-func (c *client) sendMedia(ctx context.Context, method string, fieldName string, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error) {
+func mediaEndpoint(mediaType string) (method string, field string) {
+	switch mediaType {
+	case "image":
+		return "sendPhoto", "photo"
+	case "video":
+		return "sendVideo", "video"
+	default:
+		return "sendDocument", "document"
+	}
+}
+
+func extractFileID(msg *Message) string {
+	if msg == nil {
+		return ""
+	}
+	if len(msg.Photo) > 0 {
+		return msg.Photo[len(msg.Photo)-1].FileID
+	}
+	if msg.Video != nil {
+		return msg.Video.FileID
+	}
+	if msg.Document != nil {
+		return msg.Document.FileID
+	}
+	return ""
+}
+
+func (c *client) sendMedia(ctx context.Context, method string, fieldName string, chatID int64, threadID *int64, fileReader io.Reader, fileName string, fileID string, caption string) (*Message, error) {
 	caption = truncateTelegramText(caption, 1024)
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
 
 	if err := w.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if threadID != nil && *threadID > 0 {
 		if err := w.WriteField("message_thread_id", strconv.FormatInt(*threadID, 10)); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if caption != "" {
 		if err := w.WriteField("caption", caption); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := w.WriteField("parse_mode", "HTML"); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if fileReader != nil {
 		fw, err := w.CreateFormFile(fieldName, fileName)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if _, err := io.Copy(fw, fileReader); err != nil {
-			return 0, err
+			return nil, err
+		}
+	} else if fileID != "" {
+		if err := w.WriteField(fieldName, fileID); err != nil {
+			return nil, err
 		}
 	}
 	if err := w.Close(); err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	targetURL := fmt.Sprintf("%s/bot%s/%s", c.baseURL, c.token, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, &b)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
@@ -189,38 +223,72 @@ func (c *client) sendMedia(ctx context.Context, method string, fieldName string,
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
-			return 0, fmt.Errorf("telegram api request %s failed: %w", method, urlErr.Err)
+			return nil, fmt.Errorf("telegram api request %s failed: %w", method, urlErr.Err)
 		}
-		return 0, fmt.Errorf("telegram api request %s failed: %w", method, err)
+		return nil, fmt.Errorf("telegram api request %s failed: %w", method, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, fmt.Errorf("failed to read response body: %w", err)
+		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	var res APIResponse[Message]
 	if err := json.Unmarshal(body, &res); err != nil {
-		return 0, fmt.Errorf("failed to unmarshal %s response: %w", method, err)
+		return nil, fmt.Errorf("failed to unmarshal %s response: %w", method, err)
 	}
 	if !res.OK {
-		return 0, fmt.Errorf("%s api error: %s", method, res.Description)
+		return nil, fmt.Errorf("%s api error: %s", method, res.Description)
 	}
 
-	return res.Result.MessageID, nil
+	return &res.Result, nil
 }
 
 func (c *client) SendPhoto(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error) {
-	return c.sendMedia(ctx, "sendPhoto", "photo", chatID, threadID, fileReader, fileName, caption)
+	msg, err := c.sendMedia(ctx, "sendPhoto", "photo", chatID, threadID, fileReader, fileName, "", caption)
+	if err != nil {
+		return 0, err
+	}
+	return msg.MessageID, nil
 }
 
 func (c *client) SendVideo(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error) {
-	return c.sendMedia(ctx, "sendVideo", "video", chatID, threadID, fileReader, fileName, caption)
+	msg, err := c.sendMedia(ctx, "sendVideo", "video", chatID, threadID, fileReader, fileName, "", caption)
+	if err != nil {
+		return 0, err
+	}
+	return msg.MessageID, nil
 }
 
 func (c *client) SendDocument(ctx context.Context, chatID int64, threadID *int64, fileReader io.Reader, fileName string, caption string) (int64, error) {
-	return c.sendMedia(ctx, "sendDocument", "document", chatID, threadID, fileReader, fileName, caption)
+	msg, err := c.sendMedia(ctx, "sendDocument", "document", chatID, threadID, fileReader, fileName, "", caption)
+	if err != nil {
+		return 0, err
+	}
+	return msg.MessageID, nil
+}
+
+func (c *client) UploadMedia(ctx context.Context, chatID int64, threadID *int64, mediaType string, fileReader io.Reader, fileName string, caption string) (int64, string, error) {
+	method, field := mediaEndpoint(mediaType)
+	msg, err := c.sendMedia(ctx, method, field, chatID, threadID, fileReader, fileName, "", caption)
+	if err != nil {
+		return 0, "", err
+	}
+	fileID := extractFileID(msg)
+	if fileID == "" {
+		return msg.MessageID, "", fmt.Errorf("%s succeeded without file_id", method)
+	}
+	return msg.MessageID, fileID, nil
+}
+
+func (c *client) SendMediaByID(ctx context.Context, chatID int64, threadID *int64, mediaType string, fileID string, caption string) (int64, error) {
+	method, field := mediaEndpoint(mediaType)
+	msg, err := c.sendMedia(ctx, method, field, chatID, threadID, nil, "", fileID, caption)
+	if err != nil {
+		return 0, err
+	}
+	return msg.MessageID, nil
 }
 
 func (c *client) GetFile(ctx context.Context, fileID string) (*File, error) {
@@ -262,6 +330,35 @@ func (c *client) DownloadFile(ctx context.Context, filePath string) ([]byte, err
 	}
 
 	return io.ReadAll(resp.Body)
+}
+
+func (c *client) StreamFile(ctx context.Context, fileID string, w io.Writer) error {
+	tgFile, err := c.GetFile(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if tgFile == nil || tgFile.FilePath == "" {
+		return errors.New("telegram file_path is empty")
+	}
+
+	targetURL := fmt.Sprintf("%s/file/bot%s/%s", c.baseURL, c.token, tgFile.FilePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("telegram stream failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("telegram stream returned status %d", resp.StatusCode)
+	}
+
+	_, err = io.Copy(w, resp.Body)
+	return err
 }
 
 func (c *client) EditMessageText(ctx context.Context, chatID int64, messageID int64, text string, replyMarkup *InlineKeyboardMarkup) error {
