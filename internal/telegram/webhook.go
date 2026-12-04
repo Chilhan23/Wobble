@@ -221,7 +221,15 @@ func (h *WebhookHandler) handleCallbackQuery(ctx context.Context, cb *CallbackQu
 				sender = *m.SenderName
 			}
 			replayText := fmt.Sprintf("👤 <b>%s:</b>\n%s", html.EscapeString(sender), html.EscapeString(m.Message))
-			_, _ = h.client.SendMessage(ctx, h.chatID, &threadID, replayText, nil)
+			if m.AttachmentPath != nil && strings.HasPrefix(*m.AttachmentPath, "tg:") {
+				mediaType := string(chat.AttachmentTypeDocument)
+				if m.AttachmentType != nil {
+					mediaType = string(*m.AttachmentType)
+				}
+				_, _ = h.client.SendMediaByID(ctx, h.chatID, &threadID, mediaType, strings.TrimPrefix(*m.AttachmentPath, "tg:"), replayText)
+			} else {
+				_, _ = h.client.SendMessage(ctx, h.chatID, &threadID, replayText, nil)
+			}
 		}
 	}
 
