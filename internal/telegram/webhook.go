@@ -183,7 +183,7 @@ func (h *WebhookHandler) handleCallbackQuery(ctx context.Context, cb *CallbackQu
 	if cb.Message != nil {
 		updatedCardText := fmt.Sprintf(
 			"🎫 <b>TIKET BANTUAN</b>\n"+
-				"<b>System:</b> %s\n"+
+				"<b>Nama RS:</b> %s\n"+
 				"<b>Kode:</b> <code>%s</code>\n"+
 				"<b>User:</b> %s\n"+
 				"<b>Modul:</b> %s\n\n"+
@@ -285,7 +285,7 @@ func (h *WebhookHandler) handleMessage(ctx context.Context, msg *Message) {
 			appName := h.getTenantDisplayName(ctx, tck.TenantID)
 			cardText := fmt.Sprintf(
 				"🎫 <b>TIKET BANTUAN</b>\n"+
-					"<b>System:</b> %s\n"+
+					"<b>Nama RS:</b> %s\n"+
 					"<b>Kode:</b> <code>%s</code>\n"+
 					"<b>User:</b> %s\n"+
 					"<b>Modul:</b> %s\n\n"+
